@@ -1,0 +1,37 @@
+name: video
+run-name: "video ${{ inputs.project }}"
+on:
+  workflow_dispatch:
+    inputs:
+      project: {required: true, type: string}
+permissions: {contents: write}
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: {PROJECT: "${{ inputs.project }}", GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: {path: cache, key: "c-${{ inputs.project }}-${{ github.run_id }}", restore-keys: "c-${{ inputs.project }}-"}
+      - name: Install tools
+        timeout-minutes: 25
+        run: |
+          O="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o DPkg::Lock::Timeout=60"
+          for i in 1 2 3; do
+            sudo dpkg --configure -a || true
+            sudo timeout 180 apt-get $O update && sudo timeout 300 apt-get $O install -y --no-install-recommends ffmpeg fonts-noto-core && break
+            echo "::warning::Download stuck or failed, attempt $i. Switching server."
+            sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources || true
+          done
+          command -v ffmpeg || { echo "::error::Could not install ffmpeg"; exit 1; }
+          pip install edge-tts deep-translator
+      - run: python studio.py "$PROJECT"
+      - if: always()
+        uses: actions/cache/save@v4
+        with: {path: cache, key: "c-${{ inputs.project }}-${{ github.run_id }}"}
+      - if: always()
+        run: |
+          ls out/* >/dev/null 2>&1 || exit 0
+          gh release view "p-$PROJECT" >/dev/null 2>&1 || gh release create "p-$PROJECT" --title "$PROJECT" --notes "Video project"
+          gh release upload "p-$PROJECT" out/* --clobber
