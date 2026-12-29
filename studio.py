@@ -43,8 +43,12 @@ def tts(text,voice,out):
     import edge_tts
     for i in range(3):
         try: return asyncio.run(edge_tts.Communicate(text,voice,rate="-5%").save(out))
-        except Exception:
-            if i==2: raise
+        except Exception as e:
+            err=e
+    print("::warning::edge-tts failed:",type(err).__name__,str(err)[:300],"- using backup Google voice",flush=True)
+    sp.run([sys.executable,"-m","pip","install","-q","gTTS"],check=True)
+    from gtts import gTTS
+    gTTS(text,lang=voice.split("-")[0]).save(out)
 
 found={};used=set();credits=[]
 def picture(query,out):
@@ -125,7 +129,7 @@ def main(project):
             else: os.replace(raw,final)
             done.append(final);print("Finished part",n,"of",len(parts),flush=True)
         except Exception as e:
-            print("Part",n,"failed:",e);failed.append(n)
+            print("::error::Part",n,"failed:",type(e).__name__,str(e).replace(chr(10)," ")[:500],flush=True);failed.append(n)
     if cfg["combine"] and len(done)>1 and not failed: concat(done,"out/complete.mp4")
     open("out/image-credits.txt","w",encoding="utf-8").write("\n".join(credits))
     if failed: sys.exit(f"Failed parts {failed}. Press Generate again to retry them.")
