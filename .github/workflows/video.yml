@@ -1,0 +1,26 @@
+name: video
+run-name: "video ${{ inputs.project }}"
+on:
+  workflow_dispatch:
+    inputs:
+      project: {required: true, type: string}
+permissions: {contents: write}
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: {PROJECT: "${{ inputs.project }}", GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: {path: cache, key: "c-${{ inputs.project }}-${{ github.run_id }}", restore-keys: "c-${{ inputs.project }}-"}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core && pip install edge-tts deep-translator
+      - run: python studio.py "$PROJECT"
+      - if: always()
+        uses: actions/cache/save@v4
+        with: {path: cache, key: "c-${{ inputs.project }}-${{ github.run_id }}"}
+      - if: always()
+        run: |
+          ls out/* >/dev/null 2>&1 || exit 0
+          gh release view "p-$PROJECT" >/dev/null 2>&1 || gh release create "p-$PROJECT" --title "$PROJECT" --notes "Video project"
+          gh release upload "p-$PROJECT" out/* --clobber
