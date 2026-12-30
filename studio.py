@@ -45,9 +45,9 @@ def to_urdu(t):
     if r[0]!="SUCCESS": raise RuntimeError("Roman Urdu conversion failed")
     return " ".join(x[1][0] for x in r[1])
 
-def tts(text,voice,out):
+def tts(text,voice,out,pitch="+0Hz"):
     import edge_tts
-    retry(lambda:asyncio.run(edge_tts.Communicate(text,voice,rate="-5%").save(out)))
+    retry(lambda:asyncio.run(edge_tts.Communicate(text,voice,rate="-5%",pitch=pitch).save(out)))
 
 missed=[]
 def translate(text,src,to):
@@ -169,6 +169,136 @@ def clip(text,query,cfg,folder):
     elif os.path.exists(out+".retry"): os.remove(out+".retry")
     return out
 
+# ---- cartoon story mode: fixed characters, title banner, short subtitles, one voice per character ----
+CAST={"bandar":"a small brown monkey with big round eyes, a red vest, standing upright",
+      "sher":"a big golden lion with a fluffy dark orange mane and a small golden crown, standing upright"}
+ALIAS={"monkey":"bandar","lion":"sher","بندر":"bandar","شیر":"sher"}
+NARRATOR=("narrator","راوی")
+
+def story(text):
+    """Script -> scenes of (speaker, line). Headings and speaker names are never spoken."""
+    cast,res,scene,who=dict(CAST),[],None,""
+    for line in text.splitlines():
+        line=line.strip()
+        d=re.match(r"(?i)^character\s+([^:]{1,30}):\s*(.+)$",line)
+        if d: cast[ALIAS.get(d[1].strip().lower(),d[1].strip().lower())]=d[2];continue
+        if not line: who="";continue
+        h=re.match(r"(?i)^(?:scene|part|منظر|حصہ)\s*[0-9۰-۹]+\s*[:\-–—.]?\s*(.*)$",line)
+        if h: scene={"title":h[1],"lines":[]};res.append(scene);who="";continue
+        if re.match(r"(?i)^the end\b",line): line="The End"; who=""
+        n=re.match(r"^([^:\"“”.!?]{1,20}):\s*(.*)$",line)
+        if n and len(n[1].split())<=2:
+            who=ALIAS.get(n[1].strip().lower(),n[1].strip().lower());line=n[2]
+        line=re.sub(r"\[visual:.*?\]|[\"“”]|[\U0001F000-\U0001FAFF\u2600-\u27BF]","",line).strip()
+        if not line: continue
+        if scene is None or len(scene["lines"])>=8: scene={"title":"","lines":[]};res.append(scene)
+        scene["lines"].append(("" if who in NARRATOR else who,line))
+    return [x for x in res if x["lines"]],cast
+
+def story_parts(scenes,short):
+    if not short: return [scenes]
+    out,cur,n=[],[],0
+    for sc in scenes:
+        w=sum(len(l.split()) for _,l in sc["lines"])
+        if cur and n+w>110: out.append(cur);cur,n=[],0
+        cur.append(sc);n+=w
+    if cur: out.append(cur)
+    return out
+
+def flux(prompt,out,W,H,refs=()):
+    """FLUX.2 klein 4B (free daily allowance). refs = character pictures, each smaller than 512x512."""
+    mark="----studio"+hashlib.md5(prompt.encode()).hexdigest()
+    body=b""
+    for k,v in (("prompt",prompt[:2000]),("width",str(W)),("height",str(H))):
+        body+=f'--{mark}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    for i,path in enumerate(refs[:4]):
+        body+=f'--{mark}\r\nContent-Disposition: form-data; name="input_image_{i}"; filename="ref{i}.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'.encode()
+        body+=open(path,"rb").read()+b"\r\n"
+    body+=f"--{mark}--\r\n".encode()
+    url=f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CF_ACCOUNT_ID']}/ai/run/@cf/black-forest-labs/flux-2-klein-4b"
+    req=urllib.request.Request(url,body,{"Authorization":"Bearer "+os.environ["CF_API_TOKEN"],"Content-Type":"multipart/form-data; boundary="+mark})
+    r=json.loads(retry(lambda:urllib.request.urlopen(req,timeout=180).read()))
+    open(out+".tmp","wb").write(base64.b64decode(r["result"]["image"]));os.replace(out+".tmp",out)
+
+STYLE="High quality 3D animated movie still, cinematic lighting, expressive faces. Absolutely no text, no letters, no captions, no speech bubbles."
+
+def character(name,desc,folder):
+    out=f"{folder}/char-{hashlib.md5((name+desc).encode()).hexdigest()[:10]}.jpg"
+    if not os.path.exists(out): flux(f"Character design of {desc}. Full body, front view, plain light background. {STYLE}",out,448,448)
+    return out
+
+def mmss(t): return "%d:%02d:%05.2f"%(t//3600,t%3600//60,t%60)
+
+def chunks(text,n=6):
+    w=text.split()
+    return [" ".join(w[i:i+n]) for i in range(0,len(w),n)] or [""]
+
+def to_english(text,cfg): return text if cfg["voice"].startswith("en") else translate(text,"ur","en")
+
+def cartoon_part(scenes,cast,cfg,folder,number):
+    a,b=(1280,720) if cfg["quality"]=="720" else (1920,1080)
+    W,H=(b,a) if cfg["format"]=="vertical" else (a,b)
+    iw,ih=(576,1024) if H>W else (1024,576)
+    title=re.sub(r"[{}\\\n]"," ",cfg["topic"]).strip().upper()
+    title=" ".join(title.split()[:6])
+    others=[];clips=[];srt=[];clock=0.0
+    for sc in scenes:
+        lines=[(w,l,to_urdu(l) if cfg["voice"].startswith("ur") else l) for w,l in sc["lines"]]
+        for w,_,_ in lines:
+            if w and w not in others: others.append(w)
+        everything=(sc["title"]+" "+" ".join(w+" "+l for w,l,_ in lines)).lower()
+        names=[n for n in cast if n in everything or any(k in everything for k,v in ALIAS.items() if v==n)]
+        names+=[w for w,_,_ in lines if w and w not in names]
+        names=list(dict.fromkeys(names))[:4]
+        desc=[cast.get(n,f"a friendly cartoon character called {n}") for n in names]
+        refs=[character(n,d,folder) for n,d in zip(names,desc)]
+        action=" ".join([sc["title"]]+[s for w,_,s in lines if not w]).strip()
+        action=to_english(to_urdu(action) if cfg["voice"].startswith("ur") else action,cfg) if action else "the characters talking with each other"
+        who=" ".join(f"Image {i} shows {d}; keep exactly the same face, colors and clothes." for i,d in enumerate(desc))
+        prompt=f"{STYLE} {who} Scene: {action}. Setting: {to_english(to_urdu(cfg['topic']) if cfg['voice'].startswith('ur') else cfg['topic'],cfg)}. Keep faces in the middle, leave calm space at top and bottom."
+        img=f"{folder}/scene-{hashlib.md5(json.dumps([prompt,iw,ih]).encode()).hexdigest()[:12]}.jpg"
+        if not os.path.exists(img): flux(prompt,img,iw,ih,refs)
+        for w,line,spoken in lines:
+            voice,pitch=cfg["voice"],"+0Hz"
+            if w:
+                i=others.index(w)
+                if voice.startswith("ur"): voice=("ur-PK-AsadNeural","ur-PK-UzmaNeural")[i//3%2]
+                pitch={"sher":"-22Hz","bandar":"+30Hz"}.get(w) or ("+15Hz","-12Hz","+45Hz")[i%3]
+            english="" if cfg["subs"]=="none" else to_english(spoken,cfg)
+            key=hashlib.md5(json.dumps([spoken,voice,pitch,img,title,cfg["subs"],W,H,english]).encode()).hexdigest()[:12]
+            mp3,ass,out=f"{folder}/{key}.mp3",f"{key}.ass",f"{folder}/{key}.mp4"
+            tts(spoken,voice,mp3,pitch)
+            d=float(sp.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",mp3]))+0.3
+            low=40 if H<=W else 190
+            styles=[("Title",64 if H>W else 54,"&H0000E5FF",8,90 if H>W else 24),("Sub",40,"&H00FFFFFF",2,low)]
+            head=(f"[Script Info]\nScriptType: v4.00+\nPlayResX: {720 if H>W else 1280}\nPlayResY: {1280 if H>W else 720}\nWrapStyle: 0\n\n[V4+ Styles]\n"
+              "Format: Name,Fontname,Fontsize,PrimaryColour,OutlineColour,BackColour,Bold,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV\n"
+              +"".join(f"Style: {n},Noto Sans,{z},{c},&H00000000,&H64000000,-1,1,4,1,{al},40,40,{mv}\n" for n,z,c,al,mv in styles)
+              +"\n[Events]\nFormat: Layer,Start,End,Style,Text\n")
+            events=f"Dialogue: 0,{mmss(0)},{mmss(d)},Title,{title}\n"
+            if cfg["subs"]!="none":
+                shown=spoken if cfg["subs"]=="ur" else english
+                pieces=chunks(shown);total=sum(map(len,pieces)) or 1;t=0.0
+                for piece in pieces:
+                    e=t+d*len(piece)/total
+                    piece=re.sub(r"[{}\\]","",piece)
+                    both=piece+(r"\N"+spoken if cfg["subs"]=="both" and t==0 else "")
+                    events+=f"Dialogue: 0,{mmss(t)},{mmss(e)},Sub,{both}\n"
+                    srt.append((clock+t,clock+e,piece));t=e
+            open(f"{folder}/{ass}","w",encoding="utf-8").write(head+events)
+            n=int(d*25)+1
+            vf=(f"scale={W*3//2}:{H*3//2}:force_original_aspect_ratio=increase,crop={W*3//2}:{H*3//2},"
+                f"zoompan=z='1+0.08*on/{n}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={n}:s={W}x{H}:fps=25,subtitles={ass},format=yuv420p")
+            run("ffmpeg","-y","-v","error","-i",os.path.basename(img),"-i",os.path.basename(mp3),
+                "-filter_complex",f"[0:v]{vf}[v];[1:a]apad[a]","-map","[v]","-map","[a]","-t",f"{d:.2f}",
+                "-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-ar","44100","-ac","2",os.path.basename(out),cwd=folder)
+            clips.append(out);clock+=float("%.2f"%d)
+    if srt:
+        def st(t): return "%02d:%02d:%06.3f"%(t//3600,t%3600//60,t%60)
+        open(f"out/part-{number:02d}.srt","w",encoding="utf-8").write("".join(
+            f"{i}\n{st(x).replace('.',',')} --> {st(y).replace('.',',')}\n{z}\n\n" for i,(x,y,z) in enumerate(srt,1)))
+    return clips
+
 def concat(files,out):
     lst=out+".txt"
     open(lst,"w").write("".join(f"file '{os.path.abspath(f)}'\n" for f in files))
@@ -194,12 +324,16 @@ def main(project):
     base,cfg=load(project)
     os.makedirs("cache",exist_ok=True);os.makedirs("out",exist_ok=True)
     parts=split_parts(open(base+"/script.txt",encoding="utf-8-sig").read(),cfg["short"])
+    if cfg.get("cartoon"):
+        scenes_,cast=story(open(base+"/script.txt",encoding="utf-8-sig").read())
+        parts=story_parts(scenes_,cfg["short"])
     if not parts: sys.exit("Script is empty")
     done,failed=[],[]
     for n,p in enumerate(parts,1):
         try:
             raw=f"cache/part{n}.mp4"
-            concat([clip(t,q,cfg,"cache") for t,q in scenes(p,cfg["topic"])],raw)
+            concat(cartoon_part(p,cast,cfg,"cache",n) if cfg.get("cartoon") else
+                   [clip(t,q,cfg,"cache") for t,q in scenes(p,cfg["topic"])],raw)
             final=f"out/part-{n:02d}.mp4"
             music=base+"/music.mp3"
             if cfg.get("music") and not os.path.exists(music):   # built-in soft ambient tone
