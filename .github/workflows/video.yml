@@ -10,7 +10,7 @@ jobs:
   make:
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    env: {PROJECT: "${{ inputs.project }}", GH_TOKEN: "${{ github.token }}"}
+    env: {PROJECT: "${{ inputs.project }}", GH_TOKEN: "${{ github.token }}", CF_ACCOUNT_ID: "${{ secrets.CF_ACCOUNT_ID }}", CF_API_TOKEN: "${{ secrets.CF_API_TOKEN }}"}
     steps:
       - uses: actions/checkout@v4
       - name: Check project files
