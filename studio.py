@@ -1,11 +1,17 @@
-import asyncio,glob,hashlib,json,os,re,subprocess as sp,sys,urllib.parse,urllib.request
+import time,asyncio,glob,hashlib,json,os,re,subprocess as sp,sys,urllib.parse,urllib.request
 UA={"User-Agent":"MyVideoStudio/1.0 (personal project)"}
 def get(url):
-    return urllib.request.urlopen(urllib.request.Request(url,headers=UA),timeout=40).read()
+    return retry(lambda:urllib.request.urlopen(urllib.request.Request(url,headers=UA),timeout=40).read())
+def retry(fn,n=4):
+    for i in range(n):
+        try: return fn()
+        except Exception:
+            if i==n-1: raise
+            time.sleep(3*(i+1))
 def run(*a,cwd=None): sp.run(a,check=True,cwd=cwd)
 
 def split_parts(text,short):
-    head=r"(?im)^\s*(?:part|حصہ)\s*[0-9۰-۹]+\s*[:\-–.]?.*$"
+    head=r"(?im)^\s*(?:part|حصہ)\s*[0-9۰-۹]+\s*[:\-–.]?[ \t]*"
     parts=[p.strip() for p in re.split(head,text) if p.strip()]
     if not short: return parts
     out=[]
@@ -13,7 +19,7 @@ def split_parts(text,short):
         cur,n=[],0
         for s in sentences(p):
             w=len(s.split())
-            if cur and n+w>120: out.append(" ".join(cur));cur,n=[],0
+            if cur and n+w>100: out.append(" ".join(cur));cur,n=[],0
             cur.append(s);n+=w
         if cur: out.append(" ".join(cur))
     return out
@@ -41,14 +47,7 @@ def to_urdu(t):
 
 def tts(text,voice,out):
     import edge_tts
-    for i in range(3):
-        try: return asyncio.run(edge_tts.Communicate(text,voice,rate="-5%").save(out))
-        except Exception as e:
-            err=e
-    print("::warning::edge-tts failed:",type(err).__name__,str(err)[:300],"- using backup Google voice",flush=True)
-    sp.run([sys.executable,"-m","pip","install","-q","gTTS"],check=True)
-    from gtts import gTTS
-    gTTS(text,lang=voice.split("-")[0]).save(out)
+    retry(lambda:asyncio.run(edge_tts.Communicate(text,voice,rate="-5%").save(out)))
 
 found={};used=set();credits=[]
 def picture(query,out):
@@ -67,32 +66,36 @@ def picture(query,out):
         credits.append("%s | %s | %s"%(i.get("descriptionurl"),
           re.sub("<.*?>","",m.get("Artist",{}).get("value","?")),m.get("LicenseShortName",{}).get("value","?")))
     except Exception as e:
-        print("No image for",query,e)
+        print("::warning::No image for",query,"- plain background used:",e)
         run("ffmpeg","-y","-v","error","-f","lavfi","-i","color=0x16213e:s=1920x1080","-frames:v","1","-c:v","png","-f","image2","-update","1",out)
 
 def stamp(t): return "00:%02d:%06.3f"%(t//60,t%60)
 
 def clip(text,query,cfg,folder):
-    key=hashlib.md5(json.dumps([text,query,cfg["voice"],cfg["format"],cfg["quality"],cfg["subs"]]).encode()).hexdigest()[:12]
+    key=hashlib.md5(json.dumps([text,query,cfg["voice"],cfg["format"],cfg["quality"],cfg["subs"],2]).encode()).hexdigest()[:12]
     out=f"{folder}/{key}.mp4"
-    if os.path.exists(out): return out          # resume: finished scenes are reused
+    note=f"{folder}/{key}.credit"
+    if os.path.exists(out):                     # resume: finished scenes are reused
+        if os.path.exists(note): credits.append(open(note,encoding="utf-8").read())
+        return out
     spoken=to_urdu(text) if cfg["voice"].startswith("ur") else text
     mp3,img,srt=f"{folder}/{key}.mp3",f"{folder}/{key}.img",f"{key}.srt"
     tts(spoken,cfg["voice"],mp3)
     d=float(sp.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",mp3]))+0.35
-    picture(query,img)
+    before=len(credits);picture(query,img)
+    if len(credits)>before: open(note,"w",encoding="utf-8").write(credits[-1])
     a,b=(1280,720) if cfg["quality"]=="720" else (1920,1080)
     W,H=(b,a) if cfg["format"]=="vertical" else (a,b)
     n=int(d*25)+1
     vf=(f"scale={W*3//2}:{H*3//2}:force_original_aspect_ratio=increase,crop={W*3//2}:{H*3//2},"
         f"zoompan=z='1+0.12*on/{n}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={n}:s={W}x{H}:fps=25")
     if cfg["subs"]!="none":
-        sub=spoken
-        if cfg["subs"]=="en" and cfg["voice"].startswith("ur"):
-            try:
-                from deep_translator import GoogleTranslator
-                sub=GoogleTranslator(source="ur",target="en").translate(spoken)
-            except Exception as e: print("Translation failed, using Urdu",e)
+        lang=cfg["voice"][:2]
+        def tr(to):
+            if to==lang: return spoken
+            from deep_translator import GoogleTranslator
+            return retry(lambda:GoogleTranslator(source=lang,target=to).translate(spoken))
+        sub="\n".join(tr(x) for x in (["en","ur"] if cfg["subs"]=="both" else [cfg["subs"]]))
         open(f"{folder}/{srt}","w",encoding="utf-8").write(f"1\n{stamp(0)} --> {stamp(d)}\n{sub}\n".replace(".",",",2))
         size,margin=(11,60) if H>W else (17,20)
         vf+=f",subtitles={srt}:force_style='FontSize={size},MarginV={margin},Outline=1'"
@@ -108,12 +111,25 @@ def concat(files,out):
     lst=out+".txt"
     open(lst,"w").write("".join(f"file '{os.path.abspath(f)}'\n" for f in files))
     run("ffmpeg","-y","-v","error","-f","concat","-safe","0","-i",lst,"-c","copy",out)
+    os.remove(lst)
+
+def load(project):
+    base=f"projects/{project}"
+    for f in ("settings.json","script.txt"):
+        if not os.path.isfile(f"{base}/{f}"): sys.exit(f"::error::Missing {base}/{f}. Open the app and press Generate.")
+    try: cfg=json.load(open(base+"/settings.json",encoding="utf-8-sig"))
+    except ValueError as e: sys.exit(f"::error::settings.json is not valid JSON: {e}")
+    ok={"format":("wide","vertical"),"subs":("en","ur","both","none"),"quality":("720","1080"),"voice":("ur-PK-AsadNeural","ur-PK-UzmaNeural","en-US-GuyNeural")}
+    for k,v in ok.items():
+        if cfg.get(k) not in v: sys.exit(f"::error::settings.json: '{k}' must be one of {v}")
+    if not open(base+"/script.txt",encoding="utf-8-sig").read().strip(): sys.exit("::error::Script is empty")
+    cfg.setdefault("short",False);cfg.setdefault("combine",True);cfg.setdefault("topic",project.replace("-"," "))
+    return base,cfg
 
 def main(project):
-    base=f"projects/{project}"
-    cfg=json.load(open(base+"/settings.json",encoding="utf-8"))
+    base,cfg=load(project)
     os.makedirs("cache",exist_ok=True);os.makedirs("out",exist_ok=True)
-    parts=split_parts(open(base+"/script.txt",encoding="utf-8").read(),cfg["short"])
+    parts=split_parts(open(base+"/script.txt",encoding="utf-8-sig").read(),cfg["short"])
     if not parts: sys.exit("Script is empty")
     done,failed=[],[]
     for n,p in enumerate(parts,1):
@@ -122,6 +138,9 @@ def main(project):
             concat([clip(t,q,cfg,"cache") for t,q in scenes(p,cfg["topic"])],raw)
             final=f"out/part-{n:02d}.mp4"
             music=base+"/music.mp3"
+            if cfg.get("music") and not os.path.exists(music):   # built-in soft ambient tone
+                music="cache/ambient.wav"
+                run("ffmpeg","-y","-v","error","-f","lavfi","-i","aevalsrc=(0.3*sin(2*PI*110*t)+0.2*sin(2*PI*164.81*t)+0.15*sin(2*PI*220*t))*(0.7+0.3*sin(2*PI*0.125*t)):d=64",music)
             if os.path.exists(music):
                 run("ffmpeg","-y","-v","error","-i",raw,"-stream_loop","-1","-i",music,"-filter_complex",
                   "[1:a]volume=0.10[m];[0:a][m]amix=inputs=2:duration=first:normalize=0[a]",
@@ -131,6 +150,7 @@ def main(project):
         except Exception as e:
             print("::error::Part",n,"failed:",type(e).__name__,str(e).replace(chr(10)," ")[:500],flush=True);failed.append(n)
     if cfg["combine"] and len(done)>1 and not failed: concat(done,"out/complete.mp4")
-    open("out/image-credits.txt","w",encoding="utf-8").write("\n".join(credits))
+    if credits: open("out/image-credits.txt","w",encoding="utf-8").write("\n".join(credits))
     if failed: sys.exit(f"Failed parts {failed}. Press Generate again to retry them.")
-if __name__=="__main__": main(sys.argv[1])
+if __name__=="__main__":
+    load(sys.argv[1]) if "--check" in sys.argv else main(sys.argv[1])
