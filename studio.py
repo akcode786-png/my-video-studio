@@ -1,5 +1,5 @@
-import time,asyncio,glob,hashlib,json,os,re,subprocess as sp,sys,urllib.parse,urllib.request
-UA={"User-Agent":"MyVideoStudio/1.0 (personal project)"}
+import base64,time,asyncio,glob,hashlib,json,os,re,subprocess as sp,sys,urllib.parse,urllib.request
+UA={"User-Agent":"MyVideoStudio/1.0 (https://github.com/akcode786-png/my-video-studio)"}
 def get(url):
     return retry(lambda:urllib.request.urlopen(urllib.request.Request(url,headers=UA),timeout=40).read())
 def retry(fn,n=4):
@@ -72,34 +72,61 @@ def openverse(query):
       "extmetadata":{"Artist":{"value":i.get("creator") or "?"},"LicenseShortName":{"value":i.get("license","?")}}} for i in r]
 
 found={};used=set();credits=[]
-def picture(query,out):
+def wiki(host,params):
+    q=urllib.parse.urlencode(dict(params,action="query",format="json",prop="imageinfo",iiprop="url|extmetadata|mime|size",iiurlwidth=1920))
+    r=json.loads(get(f"https://{host}/w/api.php?{q}"))
+    if "query" not in r: raise RuntimeError("no results "+json.dumps(r)[:200])
+    return [p["imageinfo"][0] for p in r["query"]["pages"].values() if p.get("imageinfo")]
+SOURCES=[
+    ("Wikipedia",lambda q:wiki("en.wikipedia.org",{"titles":q,"redirects":1,"generator":"images","gimlimit":100})),
+    ("Commons",lambda q:wiki("commons.wikimedia.org",{"generator":"search","gsrsearch":q,"gsrnamespace":6,"gsrlimit":40})),
+    ("Openverse",lambda q:openverse(q))]
+def footage(query,out):
     try:
-        if query not in found:
-            q=urllib.parse.urlencode({"action":"query","format":"json","generator":"search",
-              "gsrsearch":query+" filetype:bitmap","gsrnamespace":6,"gsrlimit":40,
-              "prop":"imageinfo","iiprop":"url|extmetadata|mime","iiurlwidth":1920})
-            try:
-                r=json.loads(get("https://commons.wikimedia.org/w/api.php?"+q))
-                pages=r["query"]["pages"]
-                found[query]=[p["imageinfo"][0] for p in sorted(pages.values(),key=lambda p:p["index"])]
-            except Exception as e:
-                print("::warning::Wikimedia gave no pictures, trying Openverse:",str(e)[:150])
-                found[query]=openverse(query)
-        ok=[i for i in found[query] if i.get("mime") in("image/jpeg","image/png")]
-        fresh=[i for i in ok if i["url"] not in used] or ok
-        i=fresh[0];used.add(i["url"])
-        open(out,"wb").write(get(i.get("thumburl",i["url"])))
+        if ("video",query) not in found:
+            found["video",query]=wiki("commons.wikimedia.org",{"generator":"search","gsrsearch":query+" filetype:video","gsrnamespace":6,"gsrlimit":20})
+        ok=[i for i in found["video",query] if i.get("size",10**9)<60_000_000 and i.get("width",0)>=640 and i["url"] not in used]
+        if not ok: return False
+        i=ok[0];used.add(i["url"])
+        open(out,"wb").write(get(i["url"]))
         m=i.get("extmetadata",{})
-        credits.append("%s | %s | %s"%(i.get("descriptionurl"),
-          re.sub("<.*?>","",m.get("Artist",{}).get("value","?")),m.get("LicenseShortName",{}).get("value","?")))
+        credits.append("%s | %s | %s"%(i.get("descriptionurl"),re.sub("<.*?>","",m.get("Artist",{}).get("value","?")),m.get("LicenseShortName",{}).get("value","?")))
+        return True
     except Exception as e:
-        print("::warning::No image for",query,"- plain background used:",e)
-        run("ffmpeg","-y","-v","error","-f","lavfi","-i","color=0x16213e:s=1920x1080","-frames:v","1","-c:v","png","-f","image2","-update","1",out)
+        print("::warning::No video clip for",query,"-",str(e)[:150]);return False
+
+def picture(query,out):
+    for name,source in SOURCES:
+        try:
+            if (name,query) not in found: found[name,query]=source(query)
+        except Exception as e:
+            print("::warning::",name,"search failed:",str(e)[:200]);continue
+        ok=[i for i in found[name,query] if i.get("mime") in("image/jpeg","image/png") and i.get("width",1000)>=500]
+        for i in ([i for i in ok if i["url"] not in used] or ok)[:4]:
+            used.add(i["url"])
+            try: open(out,"wb").write(get(i.get("thumburl",i["url"])))
+            except Exception as e:
+                print("::warning:: picture download failed:",str(e)[:150]);continue
+            m=i.get("extmetadata",{})
+            credits.append("%s | %s | %s"%(i.get("descriptionurl"),re.sub("<.*?>","",m.get("Artist",{}).get("value","?")),m.get("LicenseShortName",{}).get("value","?")))
+            return
+    print("::warning::No picture for",query,"- plain background used")
+    missed.append(1);os.makedirs("out",exist_ok=True)
+    open("out/WARNING-pictures-missing.txt","w").write("Picture services were busy. Some scenes have a plain background. Generate again later.")
+    run("ffmpeg","-y","-v","error","-f","lavfi","-i","color=0x16213e:s=1920x1080","-frames:v","1","-c:v","png","-f","image2","-update","1",out)
+
+def cartoon(scene,topic,out):
+    url=f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CF_ACCOUNT_ID']}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+    prompt=f"3D animated cartoon illustration, colorful, friendly, centered subject, no text. Topic: {topic}. Scene: {scene}"[:2000]
+    req=urllib.request.Request(url,json.dumps({"prompt":prompt,"steps":6}).encode(),
+        {"Authorization":"Bearer "+os.environ["CF_API_TOKEN"],"Content-Type":"application/json"})
+    r=json.loads(retry(lambda:urllib.request.urlopen(req,timeout=120).read()))
+    open(out,"wb").write(base64.b64decode(r["result"]["image"]))
 
 def stamp(t): return "00:%02d:%06.3f"%(t//60,t%60)
 
 def clip(text,query,cfg,folder):
-    key=hashlib.md5(json.dumps([text,query,cfg["voice"],cfg["format"],cfg["quality"],cfg["subs"],3]).encode()).hexdigest()[:12]
+    key=hashlib.md5(json.dumps([text,query,cfg["voice"],cfg["format"],cfg["quality"],cfg["subs"],bool(cfg.get("cartoon")),5]).encode()).hexdigest()[:12]
     out=f"{folder}/{key}.mp4"
     note=f"{folder}/{key}.credit"
     if os.path.exists(out) and not os.path.exists(out+".retry"):   # resume: finished scenes are reused
@@ -110,12 +137,18 @@ def clip(text,query,cfg,folder):
     mp3,img,srt=f"{folder}/{key}.mp3",f"{folder}/{key}.img",f"{key}.srt"
     tts(spoken,cfg["voice"],mp3)
     d=float(sp.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",mp3]))+0.35
-    before=len(credits);picture(query,img)
+    before=len(credits)
+    if cfg.get("cartoon"):     # AI drawing per scene; an error stops the part instead of mixing styles
+        video=False;cartoon(spoken if cfg["voice"].startswith("en") else translate(spoken,"ur","en"),query,img)
+    else:
+        video=footage(query,img)
+        if not video: picture(query,img)
     if len(credits)>before: open(note,"w",encoding="utf-8").write(credits[-1])
     a,b=(1280,720) if cfg["quality"]=="720" else (1920,1080)
     W,H=(b,a) if cfg["format"]=="vertical" else (a,b)
     n=int(d*25)+1
-    vf=(f"scale={W*3//2}:{H*3//2}:force_original_aspect_ratio=increase,crop={W*3//2}:{H*3//2},"
+    vf=(f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=25,setsar=1" if video else
+        f"scale={W*3//2}:{H*3//2}:force_original_aspect_ratio=increase,crop={W*3//2}:{H*3//2},"
         f"zoompan=z='1+0.12*on/{n}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={n}:s={W}x{H}:fps=25")
     if cfg["subs"]!="none":
         lang=cfg["voice"][:2]
@@ -128,7 +161,7 @@ def clip(text,query,cfg,folder):
         vf+=f",subtitles={srt}:force_style='FontSize={size},MarginV={margin},Outline=1'"
     vf+=f",fade=in:d=0.3,fade=out:st={d-0.3:.2f}:d=0.3,format=yuv420p"
     tmp=key+".tmp.mp4"
-    run("ffmpeg","-y","-v","error","-i",os.path.basename(img),"-i",os.path.basename(mp3),
+    run("ffmpeg","-y","-v","error",*(["-stream_loop","-1"] if video else []),"-i",os.path.basename(img),"-i",os.path.basename(mp3),
         "-filter_complex",f"[0:v]{vf}[v];[1:a]apad[a]","-map","[v]","-map","[a]","-t",f"{d:.2f}",
         "-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-ar","44100","-ac","2",tmp,cwd=folder)
     os.replace(f"{folder}/{tmp}",out)
@@ -152,6 +185,8 @@ def load(project):
     for k,v in ok.items():
         if cfg.get(k) not in v: sys.exit(f"::error::settings.json: '{k}' must be one of {v}")
     if not open(base+"/script.txt",encoding="utf-8-sig").read().strip(): sys.exit("::error::Script is empty")
+    if cfg.get("cartoon") and not (os.environ.get("CF_ACCOUNT_ID") and os.environ.get("CF_API_TOKEN")):
+        sys.exit("::error::Cartoon style needs repository secrets CF_ACCOUNT_ID and CF_API_TOKEN")
     cfg.setdefault("short",False);cfg.setdefault("combine",True);cfg.setdefault("topic",project.replace("-"," "))
     return base,cfg
 
