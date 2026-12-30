@@ -28,7 +28,7 @@ jobs:
             sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources || true
           done
           command -v ffmpeg || { echo "::error::Could not install ffmpeg"; exit 1; }
-          pip install -r <(printf 'edge-tts==7.4.3\ndeep-translator==1.11.4\n')
+          pip install -r <(printf 'edge-tts==7.4.3\ndeep-translator==1.11.4\npillow\n')
       - run: python studio.py "$PROJECT"
       - if: always()
         uses: actions/cache/save@v4
