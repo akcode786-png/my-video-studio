@@ -125,8 +125,9 @@ def cartoon(scene,topic,out):
 
 def stamp(t): return "00:%02d:%06.3f"%(t//60,t%60)
 
-def clip(text,query,cfg,folder):
-    key=hashlib.md5(json.dumps([text,query,cfg["voice"],cfg["format"],cfg["quality"],cfg["subs"],bool(cfg.get("cartoon")),5]).encode()).hexdigest()[:12]
+def clip(text,query,cfg,folder,who=""):
+    ai=bool(chosen(cfg) or cfg.get("style") in STYLES)
+    key=hashlib.md5(json.dumps([text,query,cfg["voice"],cfg["format"],cfg["quality"],cfg["subs"],bool(cfg.get("cartoon")),5]+([chosen(cfg),cfg.get("style"),who] if ai else [])).encode()).hexdigest()[:12]
     out=f"{folder}/{key}.mp4"
     note=f"{folder}/{key}.credit"
     if os.path.exists(out) and not os.path.exists(out+".retry"):   # resume: finished scenes are reused
@@ -135,10 +136,16 @@ def clip(text,query,cfg,folder):
     failures=len(missed)
     spoken=to_urdu(text) if cfg["voice"].startswith("ur") else text
     mp3,img,srt=f"{folder}/{key}.mp3",f"{folder}/{key}.img",f"{key}.srt"
-    tts(spoken,cfg["voice"],mp3)
+    tts(spoken,voice_for(who,cfg),mp3)
     d=float(sp.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",mp3]))+0.35
     before=len(credits)
-    if cfg.get("cartoon"):     # AI drawing per scene; an error stops the part instead of mixing styles
+    if ai:     # chosen characters or style need AI pictures
+        video=False;style=style_of(cfg);names=people(cfg)
+        refs=[character(n,PEOPLE[n],folder,style) for n in names]
+        who_is=" ".join(f"Image {i} shows {PEOPLE[n]}; keep the same face and clothes." for i,n in enumerate(names))
+        en=to_english(spoken,cfg)
+        flux(f"{style} {who_is} Topic: {query}. Scene: {en}",img,*((576,1024) if cfg["format"]=="vertical" else (1024,576)),refs)
+    elif cfg.get("cartoon"):     # AI drawing per scene; an error stops the part instead of mixing styles
         video=False;cartoon(spoken if cfg["voice"].startswith("en") else translate(spoken,"ur","en"),query,img)
     else:
         video=footage(query,img)
@@ -175,11 +182,41 @@ CAST={"bandar":"a small brown monkey with big round eyes, a red vest, standing u
 ALIAS={"monkey":"bandar","lion":"sher","بندر":"bandar","شیر":"sher"}
 NARRATOR=("narrator","راوی")
 
+# ---- one character system for every video type ----
+PEOPLE={"boy":"a young boy with short dark hair and a blue shirt","girl":"a young girl with long brown hair and a pink dress"}
+ALIAS.update({"larka":"boy","larki":"girl","لڑکا":"boy","لڑکی":"girl"})
+ANIMALS=("saanp","snake","سانپ","sher","bandar")
+STYLES={"realistic":"Photorealistic video frame, real people, natural light.","cinematic":"Cinematic film still, dramatic lighting, shallow depth of field.",
+ "story":"Warm storybook illustration.","funny":"Funny comedy cartoon, exaggerated expressions.","educational":"Clean bright educational illustration."}
+def chosen(cfg): c=cfg.get("character");return c if c in("boy","girl","both") else ""
+def style_of(cfg):
+    s=STYLES.get(cfg.get("style"));return s+" Absolutely no text, no letters, no captions." if s else STYLE
+def people(cfg): return ["boy","girl"] if chosen(cfg)=="both" else [chosen(cfg)] if chosen(cfg) else []
+def voice_for(who,cfg):
+    g=who if who in PEOPLE else chosen(cfg) if chosen(cfg)!="both" else ""
+    if not g: return cfg["voice"]
+    ur=cfg["voice"].startswith("ur")
+    return {"boy":("en-US-GuyNeural","ur-PK-AsadNeural"),"girl":("en-US-JennyNeural","ur-PK-UzmaNeural")}[g][ur]
+def cast_lines(scenes,cfg):
+    """Gives human speakers the chosen Boy/Girl role. Animals stay as written."""
+    mode=chosen(cfg)
+    if not mode: return scenes
+    named={w for sc in scenes for w,_ in sc["lines"] if w}; role={}; n=0
+    for w in (w for sc in scenes for w,_ in sc["lines"] if w and w not in ANIMALS):
+        if w not in role: role[w]=mode if mode!="both" else w if w in PEOPLE else ("boy","girl")[len([x for x in role if x not in PEOPLE])%2]
+    for sc in scenes:
+        new=[]
+        for w,l in sc["lines"]:
+            if mode=="both" and not named: w=("boy","girl")[n%2];n+=1
+            new.append((role.get(w,w),l))
+        sc["lines"]=new
+    return scenes
+
 def story(text):
     """Script -> scenes of (speaker, line). Headings and speaker names are never spoken."""
     cast,res,scene,who=dict(CAST),[],None,""
     for line in text.splitlines():
-        line=line.strip()
+        line=re.sub(r"^\s*[*•]\s+","",line).strip()
         d=re.match(r"(?i)^character\s+([^:]{1,30}):\s*(.+)$",line)
         if d: cast[ALIAS.get(d[1].strip().lower(),d[1].strip().lower())]=d[2];continue
         if not line: who="";continue
@@ -222,9 +259,9 @@ def flux(prompt,out,W,H,refs=()):
 
 STYLE="High quality 3D animated movie still, cinematic lighting, expressive faces. Absolutely no text, no letters, no captions, no speech bubbles."
 
-def character(name,desc,folder):
-    out=f"{folder}/char-{hashlib.md5((name+desc).encode()).hexdigest()[:10]}.jpg"
-    if not os.path.exists(out): flux(f"Character design of {desc}. Full body, front view, plain light background. {STYLE}",out,448,448)
+def character(name,desc,folder,style=STYLE):
+    out=f"{folder}/char-{hashlib.md5((name+desc+(style if style!=STYLE else '')).encode()).hexdigest()[:10]}.jpg"
+    if not os.path.exists(out): flux(f"Character design of {desc}. Full body, front view, plain light background. {style}",out,448,448)
     return out
 
 def mmss(t): return "%d:%02d:%05.2f"%(t//3600,t%3600//60,t%60)
@@ -249,18 +286,19 @@ def cartoon_part(scenes,cast,cfg,folder,number):
         everything=(sc["title"]+" "+" ".join(w+" "+l for w,l,_ in lines)).lower()
         names=[n for n in cast if n in everything or any(k in everything for k,v in ALIAS.items() if v==n)]
         names+=[w for w,_,_ in lines if w and w not in names]
+        if chosen(cfg): names=people(cfg)+[w for w,_,_ in lines if w and w not in PEOPLE]
         names=list(dict.fromkeys(names))[:4]
-        desc=[cast.get(n,f"a friendly cartoon character called {n}") for n in names]
-        refs=[character(n,d,folder) for n,d in zip(names,desc)]
+        desc=[cast.get(n) or PEOPLE.get(n) or f"a friendly cartoon character called {n}" for n in names]
+        refs=[character(n,d,folder,style_of(cfg)) for n,d in zip(names,desc)]
         action=" ".join([sc["title"]]+[s for w,_,s in lines if not w]).strip()
         action=to_english(to_urdu(action) if cfg["voice"].startswith("ur") else action,cfg) if action else "the characters talking with each other"
         who=" ".join(f"Image {i} shows {d}; keep exactly the same face, colors and clothes." for i,d in enumerate(desc))
-        prompt=f"{STYLE} {who} Scene: {action}. Setting: {to_english(to_urdu(cfg['topic']) if cfg['voice'].startswith('ur') else cfg['topic'],cfg)}. Keep faces in the middle, leave calm space at top and bottom."
+        prompt=f"{style_of(cfg)} {who}{' The boy and the girl are two different people interacting.' if chosen(cfg)=='both' else ''} Scene: {action}. Setting: {to_english(to_urdu(cfg['topic']) if cfg['voice'].startswith('ur') else cfg['topic'],cfg)}. Keep faces in the middle, leave calm space at top and bottom."
         img=f"{folder}/scene-{hashlib.md5(json.dumps([prompt,iw,ih]).encode()).hexdigest()[:12]}.jpg"
         if not os.path.exists(img): flux(prompt,img,iw,ih,refs)
         for w,line,spoken in lines:
-            voice,pitch=cfg["voice"],"+0Hz"
-            if w:
+            voice,pitch=voice_for(w,cfg),"+0Hz"
+            if w and w not in PEOPLE and not chosen(cfg):
                 i=others.index(w)
                 if voice.startswith("ur"): voice=("ur-PK-AsadNeural","ur-PK-UzmaNeural")[i//3%2]
                 pitch={"sher":"-22Hz","bandar":"+30Hz"}.get(w) or ("+15Hz","-12Hz","+45Hz")[i%3]
@@ -315,8 +353,8 @@ def load(project):
     for k,v in ok.items():
         if cfg.get(k) not in v: sys.exit(f"::error::settings.json: '{k}' must be one of {v}")
     if not open(base+"/script.txt",encoding="utf-8-sig").read().strip(): sys.exit("::error::Script is empty")
-    if cfg.get("cartoon") and not (os.environ.get("CF_ACCOUNT_ID") and os.environ.get("CF_API_TOKEN")):
-        sys.exit("::error::Cartoon style needs repository secrets CF_ACCOUNT_ID and CF_API_TOKEN")
+    if (cfg.get("cartoon") or (not cfg.get("animate") and (chosen(cfg) or cfg.get("style") in STYLES))) and not (os.environ.get("CF_ACCOUNT_ID") and os.environ.get("CF_API_TOKEN")):
+        sys.exit("::error::Cartoon, Boy/Girl/Both and Style need repository secrets CF_ACCOUNT_ID and CF_API_TOKEN")
     cfg.setdefault("short",False);cfg.setdefault("combine",True);cfg.setdefault("topic",project.replace("-"," "))
     return base,cfg
 
@@ -326,6 +364,7 @@ def main(project):
     parts=split_parts(open(base+"/script.txt",encoding="utf-8-sig").read(),cfg["short"])
     if cfg.get("cartoon") or cfg.get("animate"):
         scenes_,cast=story(open(base+"/script.txt",encoding="utf-8-sig").read())
+        cast_lines(scenes_,cfg)
         parts=story_parts(scenes_,cfg["short"])
     if not parts: sys.exit("Script is empty")
     done,failed=[],[]
@@ -334,7 +373,7 @@ def main(project):
             raw=f"cache/part{n}.mp4"
             concat(__import__("puppet").part(p,cfg,"cache",n) if cfg.get("animate") else
                    cartoon_part(p,cast,cfg,"cache",n) if cfg.get("cartoon") else
-                   [clip(t,q,cfg,"cache") for t,q in scenes(p,cfg["topic"])],raw)
+                   [clip(t,q,cfg,"cache",("boy","girl")[i%2] if chosen(cfg)=="both" else chosen(cfg)) for i,(t,q) in enumerate(scenes(p,cfg["topic"]))],raw)
             final=f"out/part-{n:02d}.mp4"
             music=base+"/music.mp3"
             if cfg.get("music") and not os.path.exists(music):   # built-in soft ambient tone
