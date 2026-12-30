@@ -66,6 +66,34 @@ def draw(k,t,mouth,m,talking,walking):
     else: d.arc((hx-50,y-45,hx+50,y+18),25,155,fill=K,width=8)
     return im
 
+def cutout(path):
+    """Removes the green screen and stands the character on the 600x800 layer."""
+    im=Image.open(path).convert("RGBA")
+    im.putdata([(r,g,b,0) if g>90 and g>r*1.3 and g>b*1.3 else (r,g,b,a) for r,g,b,a in im.getdata()])
+    box=im.getbbox()
+    if not box: raise RuntimeError("Character picture is empty. Generate again.")
+    im=im.crop(box); r=min(600/im.width,760/im.height)
+    im=im.resize((int(im.width*r),int(im.height*r)),Image.LANCZOS)
+    layer=Image.new("RGBA",(600,800)); layer.paste(im,((600-im.width)//2,780-im.height)); return layer
+
+POSES={"stand":"standing, mouth closed","talk":"standing, mouth wide open while speaking",
+       "step1":"walking, left leg stepping forward, mouth closed","step2":"walking, right leg stepping forward, mouth closed"}
+made={}
+def sprites(name,cfg,folder):
+    """Four poses of one AI character; the first one is the reference for the others."""
+    desc=cfg.get("cast",{}).get(name) or S.PEOPLE.get(name) or f"a friendly cartoon {name}"
+    style=S.style_of(cfg); key=hashlib.md5((desc+style).encode()).hexdigest()[:10]
+    if key not in made:
+        out,ref={},f"{folder}/pose-{key}-stand.jpg"
+        for pose,how in POSES.items():
+            path=f"{folder}/pose-{key}-{pose}.jpg"
+            if not os.path.exists(path):
+                same="" if pose=="stand" else "Image 0 is the character; keep exactly the same face, hair, clothes, size and camera. "
+                S.flux(f"{style} {same}{desc}, {how}. Full body from head to shoes, three quarter front view, one character only, plain solid bright green screen background, no shadow.",path,384,496,[] if pose=="stand" else [ref])
+            out[pose]=cutout(path)
+        made[key]=out
+    return made[key]
+
 def levels(mp3,n):
     a=array.array("h",sp.check_output(["ffmpeg","-v","error","-i",mp3,"-ac","1","-ar","8000","-f","s16le","-"]))
     v=[math.sqrt(sum(x*x for x in a[i*320:(i+1)*320])/320) for i in range(n)]
@@ -133,15 +161,20 @@ def part(scenes,cfg,folder,number):
                 "-i",os.path.basename(mp3),"-filter_complex",f"[0:v]subtitles={ass},format=yuv420p[v];[1:a]apad[a]","-map","[v]","-map","[a]",
                 "-t",f"{d:.2f}","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-ar","44100","-ac","2",os.path.basename(out)],stdin=sp.PIPE,cwd=folder)
             enter=[c for c in cast if c not in seen]; seen.update(cast)
+            real=cfg.get("style") in S.STYLES
+            art={c:sprites(c,cfg,folder) for c in cast} if real else {}
             scale=min(W/len(cast)/520,H*(.55 if H>W else .72)/800); cw,ch=int(600*scale),int(800*scale)
             for f in range(n):
                 t=f/25; frame=bg.copy()
                 for pos,c in enumerate(cast):
-                    walk=c in enter and t<min(1.2,d)
+                    come=min(2.0 if real else 1.2,d); walk=c in enter and t<come
                     x=W*(pos+.5)/len(cast)
-                    if walk: x+=(1 if x>W/2 else -1)*W*.6*(1-t/min(1.2,d))
+                    if walk: x+=(1 if x>W/2 else -1)*W*.6*(1-t/come)
                     talk=c==who and lv[f]>0
-                    layer=draw(c,clock+t+pos,lv[f] if c==who else 0,m if c==who else ("happy" if m=="laugh" else "calm"),talk,walk)
+                    if real:
+                        pose=("step1","step2")[int(t/.25)%2] if walk else "talk" if c==who and lv[f]>.3 and f//3%2==0 else "stand"
+                        layer=art[c][pose]
+                    else: layer=draw(c,clock+t+pos,lv[f] if c==who else 0,m if c==who else ("happy" if m=="laugh" else "calm"),talk,walk)
                     layer=layer.resize((cw,ch),Image.LANCZOS)
                     bounce=int(abs(math.sin(t*9))*18*u) if walk else 0
                     frame.paste(layer,(int(x-cw/2),int(H*.88-ch*780/800)-bounce),layer)

@@ -186,7 +186,7 @@ NARRATOR=("narrator","راوی")
 PEOPLE={"boy":"a young boy with short dark hair and a blue shirt","girl":"a young girl with long brown hair and a pink dress"}
 ALIAS.update({"larka":"boy","larki":"girl","لڑکا":"boy","لڑکی":"girl"})
 ANIMALS=("saanp","snake","سانپ","sher","bandar")
-STYLES={"realistic":"Photorealistic video frame, real people, natural light.","cinematic":"Cinematic film still, dramatic lighting, shallow depth of field.",
+STYLES={"3d":"High quality 3D animated movie character and scenery, soft cinematic lighting.","realistic":"Photorealistic video frame, real people, natural light.","cinematic":"Cinematic film still, dramatic lighting, shallow depth of field.",
  "story":"Warm storybook illustration.","funny":"Funny comedy cartoon, exaggerated expressions.","educational":"Clean bright educational illustration."}
 def chosen(cfg): c=cfg.get("character");return c if c in("boy","girl","both") else ""
 def style_of(cfg):
@@ -353,7 +353,7 @@ def load(project):
     for k,v in ok.items():
         if cfg.get(k) not in v: sys.exit(f"::error::settings.json: '{k}' must be one of {v}")
     if not open(base+"/script.txt",encoding="utf-8-sig").read().strip(): sys.exit("::error::Script is empty")
-    if (cfg.get("cartoon") or (not cfg.get("animate") and (chosen(cfg) or cfg.get("style") in STYLES))) and not (os.environ.get("CF_ACCOUNT_ID") and os.environ.get("CF_API_TOKEN")):
+    if (cfg.get("cartoon") or (not cfg.get("animate") and chosen(cfg)) or cfg.get("style") in STYLES) and not (os.environ.get("CF_ACCOUNT_ID") and os.environ.get("CF_API_TOKEN")):
         sys.exit("::error::Cartoon, Boy/Girl/Both and Style need repository secrets CF_ACCOUNT_ID and CF_API_TOKEN")
     cfg.setdefault("short",False);cfg.setdefault("combine",True);cfg.setdefault("topic",project.replace("-"," "))
     return base,cfg
@@ -364,7 +364,7 @@ def main(project):
     parts=split_parts(open(base+"/script.txt",encoding="utf-8-sig").read(),cfg["short"])
     if cfg.get("cartoon") or cfg.get("animate"):
         scenes_,cast=story(open(base+"/script.txt",encoding="utf-8-sig").read())
-        cast_lines(scenes_,cfg)
+        cast_lines(scenes_,cfg);cfg["cast"]=cast
         parts=story_parts(scenes_,cfg["short"])
     if not parts: sys.exit("Script is empty")
     done,failed=[],[]
