@@ -93,7 +93,8 @@ def background(sc,cfg,folder,W,H):
 def part(scenes,cfg,folder,number):
     a,b=(1280,720) if cfg["quality"]=="720" else (1920,1080)
     W,H=(b,a) if cfg["format"]=="vertical" else (a,b)
-    main=cfg.get("character") or "saanp"; u=min(W,H)/720
+    main=cfg.get("character")
+    main={"auto":"saanp","both":"boy",None:"saanp","":"saanp"}.get(main,main); u=min(W,H)/720
     size={"small":34,"large":54}.get(cfg.get("subsize"),44)
     color={"yellow":"&H0000E5FF","green":"&H0080FF80"}.get(cfg.get("subcolor"),"&H00FFFFFF")
     align={"top":8,"middle":5}.get(cfg.get("subpos"),2)
@@ -102,13 +103,12 @@ def part(scenes,cfg,folder,number):
     for sc in scenes:
         bg=background(sc,cfg,folder,W,H)
         cast=list(dict.fromkeys(kind(w,main) for w,_ in sc["lines"] if w)) or [main]
-        cast=cast[:3]
+        cast=list(dict.fromkeys(S.people(cfg)+cast))[:3]
         for w,line in sc["lines"]:
             who=kind(w,main); who=who if who in cast else cast[0]
             spoken=S.to_urdu(line) if cfg["voice"].startswith("ur") else line
-            voice,pitch=cfg["voice"],"+0Hz"
+            voice,pitch=S.voice_for(who if w else "",cfg),"+0Hz"
             if w:
-                if voice.startswith("ur") and who=="girl": voice="ur-PK-UzmaNeural"
                 pitch={"sher":"-20Hz","bandar":"+28Hz","saanp":"+8Hz","boy":"+18Hz"}.get(who,"+0Hz")
             i=len(clips); mp3=f"{folder}/a{number}-{i}.mp3"; out=f"{folder}/v{number}-{i}.mp4"; ass=f"v{number}-{i}.ass"
             S.tts(spoken,voice,mp3,pitch)
