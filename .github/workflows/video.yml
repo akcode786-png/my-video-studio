@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       project: {required: true, type: string}
+concurrency: {group: "video-${{ inputs.project }}"}
 permissions: {contents: write}
 jobs:
   make:
@@ -12,6 +13,8 @@ jobs:
     env: {PROJECT: "${{ inputs.project }}", GH_TOKEN: "${{ github.token }}"}
     steps:
       - uses: actions/checkout@v4
+      - name: Check project files
+        run: python studio.py "$PROJECT" --check
       - uses: actions/cache/restore@v4
         with: {path: cache, key: "c-${{ inputs.project }}-${{ github.run_id }}", restore-keys: "c-${{ inputs.project }}-"}
       - name: Install tools
@@ -25,13 +28,15 @@ jobs:
             sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources || true
           done
           command -v ffmpeg || { echo "::error::Could not install ffmpeg"; exit 1; }
-          pip install edge-tts deep-translator
+          pip install -r <(printf 'edge-tts==7.4.3\ndeep-translator==1.11.4\n')
       - run: python studio.py "$PROJECT"
       - if: always()
         uses: actions/cache/save@v4
         with: {path: cache, key: "c-${{ inputs.project }}-${{ github.run_id }}"}
       - if: always()
         run: |
+          find out -type f -empty -delete 2>/dev/null || true
           ls out/* >/dev/null 2>&1 || exit 0
-          gh release view "p-$PROJECT" >/dev/null 2>&1 || gh release create "p-$PROJECT" --title "$PROJECT" --notes "Video project"
-          gh release upload "p-$PROJECT" out/* --clobber
+          T="p-$PROJECT-${{ github.run_number }}"
+          gh release view "$T" >/dev/null 2>&1 || gh release create "$T" --title "$PROJECT #${{ github.run_number }}" --notes "Video project"
+          gh release upload "$T" out/* --clobber
