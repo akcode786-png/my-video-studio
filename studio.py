@@ -49,6 +49,28 @@ def tts(text,voice,out):
     import edge_tts
     retry(lambda:asyncio.run(edge_tts.Communicate(text,voice,rate="-5%").save(out)))
 
+missed=[]
+def translate(text,src,to):
+    g=urllib.parse.urlencode({"client":"gtx","sl":src,"tl":to,"dt":"t","q":text})
+    m=urllib.parse.urlencode({"q":text[:500],"langpair":src+"|"+to})
+    def google(): return "".join(x[0] for x in json.loads(get("https://translate.googleapis.com/translate_a/single?"+g))[0])
+    def memory():
+        r=json.loads(get("https://api.mymemory.translated.net/get?"+m))
+        if int(r["responseStatus"])!=200: raise RuntimeError(r.get("responseDetails"))
+        return r["responseData"]["translatedText"]
+    for fn in (google,memory):
+        try: return fn()
+        except Exception as e: print("::warning::Translator",fn.__name__,"failed:",str(e)[:150])
+    missed.append(1);os.makedirs("out",exist_ok=True)
+    open("out/WARNING-subtitles-not-translated.txt","w").write("Free translators were busy. Some subtitles are in the voice language. Generate again later.")
+    return text
+
+def openverse(query):
+    q=urllib.parse.urlencode({"q":query,"page_size":20})
+    r=json.loads(get("https://api.openverse.org/v1/images/?"+q))["results"]
+    return [{"url":i["url"],"mime":"image/jpeg","descriptionurl":i.get("foreign_landing_url"),
+      "extmetadata":{"Artist":{"value":i.get("creator") or "?"},"LicenseShortName":{"value":i.get("license","?")}}} for i in r]
+
 found={};used=set();credits=[]
 def picture(query,out):
     try:
@@ -56,8 +78,13 @@ def picture(query,out):
             q=urllib.parse.urlencode({"action":"query","format":"json","generator":"search",
               "gsrsearch":query+" filetype:bitmap","gsrnamespace":6,"gsrlimit":40,
               "prop":"imageinfo","iiprop":"url|extmetadata|mime","iiurlwidth":1920})
-            pages=json.loads(get("https://commons.wikimedia.org/w/api.php?"+q))["query"]["pages"]
-            found[query]=[p["imageinfo"][0] for p in sorted(pages.values(),key=lambda p:p["index"])]
+            try:
+                r=json.loads(get("https://commons.wikimedia.org/w/api.php?"+q))
+                pages=r["query"]["pages"]
+                found[query]=[p["imageinfo"][0] for p in sorted(pages.values(),key=lambda p:p["index"])]
+            except Exception as e:
+                print("::warning::Wikimedia gave no pictures, trying Openverse:",str(e)[:150])
+                found[query]=openverse(query)
         ok=[i for i in found[query] if i.get("mime") in("image/jpeg","image/png")]
         fresh=[i for i in ok if i["url"] not in used] or ok
         i=fresh[0];used.add(i["url"])
@@ -72,12 +99,13 @@ def picture(query,out):
 def stamp(t): return "00:%02d:%06.3f"%(t//60,t%60)
 
 def clip(text,query,cfg,folder):
-    key=hashlib.md5(json.dumps([text,query,cfg["voice"],cfg["format"],cfg["quality"],cfg["subs"],2]).encode()).hexdigest()[:12]
+    key=hashlib.md5(json.dumps([text,query,cfg["voice"],cfg["format"],cfg["quality"],cfg["subs"],3]).encode()).hexdigest()[:12]
     out=f"{folder}/{key}.mp4"
     note=f"{folder}/{key}.credit"
-    if os.path.exists(out):                     # resume: finished scenes are reused
+    if os.path.exists(out) and not os.path.exists(out+".retry"):   # resume: finished scenes are reused
         if os.path.exists(note): credits.append(open(note,encoding="utf-8").read())
         return out
+    failures=len(missed)
     spoken=to_urdu(text) if cfg["voice"].startswith("ur") else text
     mp3,img,srt=f"{folder}/{key}.mp3",f"{folder}/{key}.img",f"{key}.srt"
     tts(spoken,cfg["voice"],mp3)
@@ -93,8 +121,7 @@ def clip(text,query,cfg,folder):
         lang=cfg["voice"][:2]
         def tr(to):
             if to==lang: return spoken
-            from deep_translator import GoogleTranslator
-            return retry(lambda:GoogleTranslator(source=lang,target=to).translate(spoken))
+            return translate(spoken,lang,to)
         sub="\n".join(tr(x) for x in (["en","ur"] if cfg["subs"]=="both" else [cfg["subs"]]))
         open(f"{folder}/{srt}","w",encoding="utf-8").write(f"1\n{stamp(0)} --> {stamp(d)}\n{sub}\n".replace(".",",",2))
         size,margin=(11,60) if H>W else (17,20)
@@ -105,6 +132,8 @@ def clip(text,query,cfg,folder):
         "-filter_complex",f"[0:v]{vf}[v];[1:a]apad[a]","-map","[v]","-map","[a]","-t",f"{d:.2f}",
         "-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-ar","44100","-ac","2",tmp,cwd=folder)
     os.replace(f"{folder}/{tmp}",out)
+    if len(missed)>failures: open(out+".retry","w").close()
+    elif os.path.exists(out+".retry"): os.remove(out+".retry")
     return out
 
 def concat(files,out):
