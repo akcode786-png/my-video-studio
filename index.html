@@ -12,6 +12,7 @@ GitHub token<input id="token" type="password">
 <button id="install">Install / update engine</button></details>
 <h3>Create video</h3>
 Project name (English)<input id="name" placeholder="ottoman-empire">
+Video type<select id="type"><option value="doc">Documentary (asli video / pics)</option><option value="cartoon">Cartoon Reel</option></select>
 Format<select id="kind"><option value="wide,0">YouTube Documentary / Long video (16:9)</option><option value="vertical,1">Reels / Shorts (9:16, auto-split)</option><option value="vertical,0">Vertical, keep my parts</option></select>
 Voice<select id="voice"><option value="ur-PK-AsadNeural">Urdu male (Asad)</option><option value="ur-PK-UzmaNeural">Urdu female (Uzma)</option><option value="en-US-GuyNeural">English male</option></select>
 Subtitles<select id="subs"><option value="en">English</option><option value="ur">Urdu</option><option value="both">English + Urdu</option><option value="none">None</option></select>
@@ -21,7 +22,7 @@ Script (Urdu voices need Urdu or Roman Urdu; start each part with “Part 1:”,
 Or upload a .txt script<input id="file" type="file" accept=".txt">
 Background music (optional mp3 you have rights to)<input id="music" type="file" accept="audio/mpeg">
 <label><input id="ambient" type="checkbox" checked style="width:auto"> Soft ambient background tone (if no mp3)</label>
-<label><input id="cartoon" type="checkbox" style="width:auto"> Cartoon style (needs Cloudflare secrets)</label>
+<input id="cartoon" type="checkbox" hidden>
 <label><input id="combine" type="checkbox" checked style="width:auto"> Also combine all parts</label>
 <button id="go">GENERATE COMPLETE VIDEO</button>
 <p id="status" role="status"></p>
@@ -42,6 +43,10 @@ const enc=t=>new TextEncoder().encode(t);
 async function put(path,bytes){let sha;try{sha=(await api("/contents/"+path)).sha}catch(e){if(e.status!=404)throw e}
  await api("/contents/"+path,"PUT",{message:"update "+path,content:b64(bytes),sha})}
 function guard(btn,fn){$(btn).onclick=async()=>{$(btn).disabled=true;try{await fn()}catch(e){say(e.message);alert(e.message)}$(btn).disabled=false}}
+function typeUI(){const c=$("cartoon").checked;$("type").value=c?"cartoon":"doc";$("kind").options[0].disabled=c}
+$("type").onchange=()=>{const c=$("type").value=="cartoon";$("cartoon").checked=c;$("kind").value=c?"vertical,1":"wide,0";$("kind").dispatchEvent(new Event("input"));try{localStorage.setItem("type",$("type").value)}catch(e){}};
+try{$("cartoon").checked=localStorage.getItem("type")=="cartoon"}catch(e){}
+$("kind").addEventListener("input",typeUI);typeUI();if($("cartoon").checked&&$("kind").value=="wide,0")$("kind").value="vertical,1";
 guard("install",async()=>{for(const [p,t] of Object.entries(FILES)){say("Installing "+p);await put(p,enc(t))}say("Setup complete")});
 $("file").onchange=async e=>{$("script").value=await e.target.files[0].text();$("script").dispatchEvent(new Event("input"))};
 guard("go",async()=>{
