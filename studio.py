@@ -324,7 +324,7 @@ def main(project):
     base,cfg=load(project)
     os.makedirs("cache",exist_ok=True);os.makedirs("out",exist_ok=True)
     parts=split_parts(open(base+"/script.txt",encoding="utf-8-sig").read(),cfg["short"])
-    if cfg.get("cartoon"):
+    if cfg.get("cartoon") or cfg.get("animate"):
         scenes_,cast=story(open(base+"/script.txt",encoding="utf-8-sig").read())
         parts=story_parts(scenes_,cfg["short"])
     if not parts: sys.exit("Script is empty")
@@ -332,7 +332,8 @@ def main(project):
     for n,p in enumerate(parts,1):
         try:
             raw=f"cache/part{n}.mp4"
-            concat(cartoon_part(p,cast,cfg,"cache",n) if cfg.get("cartoon") else
+            concat(__import__("puppet").part(p,cfg,"cache",n) if cfg.get("animate") else
+                   cartoon_part(p,cast,cfg,"cache",n) if cfg.get("cartoon") else
                    [clip(t,q,cfg,"cache") for t,q in scenes(p,cfg["topic"])],raw)
             final=f"out/part-{n:02d}.mp4"
             music=base+"/music.mp3"
@@ -351,4 +352,5 @@ def main(project):
     if credits: open("out/image-credits.txt","w",encoding="utf-8").write("\n".join(credits))
     if failed: sys.exit(f"Failed parts {failed}. Press Generate again to retry them.")
 if __name__=="__main__":
+    sys.modules["studio"]=sys.modules[__name__]
     load(sys.argv[1]) if "--check" in sys.argv else main(sys.argv[1])
